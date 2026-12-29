@@ -233,3 +233,8 @@ __marimo__/
 .terraform/
 .venv/
 venv/
+
+# Salidas locales sin sanitizar
+*.local.json
+*.local.txt
+reports/raw/
