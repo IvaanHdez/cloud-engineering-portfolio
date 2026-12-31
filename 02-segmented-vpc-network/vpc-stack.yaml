@@ -1,0 +1,468 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Proyecto 02 - VPC segmentada Multi-AZ de costo base cero (sin NAT Gateway ni
+  Interface Endpoints), con acceso privado a S3 via Gateway Endpoint,
+  Security Groups referenciados (SG-a-SG) y NACL en capa privada.
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: portfolio
+    AllowedPattern: "^[a-z0-9-]+$"
+    ConstraintDescription: Solo minusculas, numeros y guiones.
+    Description: Prefijo para nombrar los recursos de la red.
+
+  VpcCidr:
+    Type: String
+    Default: 10.0.0.0/16
+    AllowedPattern: '^(?:[0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$'
+    Description: Bloque CIDR principal de la VPC.
+
+  PublicSubnetACidr:
+    Type: String
+    Default: 10.0.1.0/24
+    AllowedPattern: '^(?:[0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$'
+    Description: CIDR para la subred publica en la primera AZ.
+
+  PublicSubnetBCidr:
+    Type: String
+    Default: 10.0.2.0/24
+    AllowedPattern: '^(?:[0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$'
+    Description: CIDR para la subred publica en la segunda AZ.
+
+  PrivateSubnetACidr:
+    Type: String
+    Default: 10.0.10.0/24
+    AllowedPattern: '^(?:[0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$'
+    Description: CIDR para la subred privada en la primera AZ.
+
+  PrivateSubnetBCidr:
+    Type: String
+    Default: 10.0.11.0/24
+    AllowedPattern: '^(?:[0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$'
+    Description: CIDR para la subred privada en la segunda AZ.
+
+  AppPort:
+    Type: Number
+    Default: 8080
+    MinValue: 1
+    MaxValue: 65535
+    Description: Puerto TCP interno de comunicacion entre la capa publica y la privada.
+
+Resources:
+  # -------------------------
+  # VPC e Internet Gateway
+  # -------------------------
+  PortfolioVPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref VpcCidr
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-vpc"
+        - Key: Project
+          Value: 02-segmented-vpc-network
+        - Key: ManagedBy
+          Value: CloudFormation
+        - Key: CostTier
+          Value: zero-cost-base
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-igw"
+        - Key: Project
+          Value: 02-segmented-vpc-network
+
+  InternetGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref PortfolioVPC
+      InternetGatewayId: !Ref InternetGateway
+
+  # -------------------------
+  # Subredes Multi-AZ
+  # (sin IP publica automatica)
+  # -------------------------
+  PublicSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref PortfolioVPC
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      CidrBlock: !Ref PublicSubnetACidr
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-subnet-public-a"
+        - Key: Project
+          Value: 02-segmented-vpc-network
+        - Key: Tier
+          Value: public
+
+  PublicSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref PortfolioVPC
+      AvailabilityZone: !Select [1, !GetAZs ""]
+      CidrBlock: !Ref PublicSubnetBCidr
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-subnet-public-b"
+        - Key: Project
+          Value: 02-segmented-vpc-network
+        - Key: Tier
+          Value: public
+
+  PrivateSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref PortfolioVPC
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      CidrBlock: !Ref PrivateSubnetACidr
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-subnet-private-a"
+        - Key: Project
+          Value: 02-segmented-vpc-network
+        - Key: Tier
+          Value: private
+
+  PrivateSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref PortfolioVPC
+      AvailabilityZone: !Select [1, !GetAZs ""]
+      CidrBlock: !Ref PrivateSubnetBCidr
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-subnet-private-b"
+        - Key: Project
+          Value: 02-segmented-vpc-network
+        - Key: Tier
+          Value: private
+
+  # -------------------------
+  # Tablas de Rutas
+  # -------------------------
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref PortfolioVPC
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-rtb-public"
+        - Key: Project
+          Value: 02-segmented-vpc-network
+        - Key: Tier
+          Value: public
+
+  DefaultPublicRoute:
+    Type: AWS::EC2::Route
+    DependsOn: InternetGatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnetARouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetA
+      RouteTableId: !Ref PublicRouteTable
+
+  PublicSubnetBRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetB
+      RouteTableId: !Ref PublicRouteTable
+
+  PrivateRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref PortfolioVPC
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-rtb-private"
+        - Key: Project
+          Value: 02-segmented-vpc-network
+        - Key: Tier
+          Value: private
+
+  PrivateSubnetARouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnetA
+      RouteTableId: !Ref PrivateRouteTable
+
+  PrivateSubnetBRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnetB
+      RouteTableId: !Ref PrivateRouteTable
+
+  # -------------------------
+  # S3 Gateway Endpoint (Gratis)
+  # -------------------------
+  S3GatewayEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcEndpointType: Gateway
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.s3"
+      VpcId: !Ref PortfolioVPC
+      RouteTableIds:
+        - !Ref PrivateRouteTable
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-vpce-s3-gateway"
+        - Key: Project
+          Value: 02-segmented-vpc-network
+
+  # -------------------------
+  # Security Groups (SG-a-SG, sin SSH/22)
+  # -------------------------
+  AppPrivateSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Capa privada de aplicacion; solo HTTPS saliente y trafico desde capa publica.
+      VpcId: !Ref PortfolioVPC
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+          Description: Salida HTTPS para S3 Gateway Endpoint y futuros endpoints SSM.
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-sg-app-private"
+        - Key: Project
+          Value: 02-segmented-vpc-network
+        - Key: Tier
+          Value: private
+
+  WebPublicSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Capa publica HTTPS; salida restringida a la capa privada en el puerto de app.
+      VpcId: !Ref PortfolioVPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+          Description: Trafico HTTPS entrante sin exponer SSH (22).
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: !Ref AppPort
+          ToPort: !Ref AppPort
+          DestinationSecurityGroupId: !Ref AppPrivateSecurityGroup
+          Description: Reenvio interno exclusivo hacia sg-app-private.
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-sg-web-public"
+        - Key: Project
+          Value: 02-segmented-vpc-network
+        - Key: Tier
+          Value: public
+
+  AppPrivateIngressFromWeb:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref AppPrivateSecurityGroup
+      IpProtocol: tcp
+      FromPort: !Ref AppPort
+      ToPort: !Ref AppPort
+      SourceSecurityGroupId: !Ref WebPublicSecurityGroup
+      Description: Permite trafico de aplicacion unicamente desde sg-web-public.
+
+  # -------------------------
+  # Network ACL Privada (stateless)
+  # -------------------------
+  PrivateNetworkAcl:
+    Type: AWS::EC2::NetworkAcl
+    Properties:
+      VpcId: !Ref PortfolioVPC
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-nacl-private"
+        - Key: Project
+          Value: 02-segmented-vpc-network
+        - Key: Tier
+          Value: private
+
+  PrivateNaclInAppFromPublicA:
+    Type: AWS::EC2::NetworkAclEntry
+    Properties:
+      NetworkAclId: !Ref PrivateNetworkAcl
+      RuleNumber: 100
+      Protocol: 6
+      RuleAction: allow
+      Egress: false
+      CidrBlock: !Ref PublicSubnetACidr
+      PortRange:
+        From: !Ref AppPort
+        To: !Ref AppPort
+
+  PrivateNaclInAppFromPublicB:
+    Type: AWS::EC2::NetworkAclEntry
+    Properties:
+      NetworkAclId: !Ref PrivateNetworkAcl
+      RuleNumber: 110
+      Protocol: 6
+      RuleAction: allow
+      Egress: false
+      CidrBlock: !Ref PublicSubnetBCidr
+      PortRange:
+        From: !Ref AppPort
+        To: !Ref AppPort
+
+  PrivateNaclInVpcHttps:
+    Type: AWS::EC2::NetworkAclEntry
+    Properties:
+      NetworkAclId: !Ref PrivateNetworkAcl
+      RuleNumber: 120
+      Protocol: 6
+      RuleAction: allow
+      Egress: false
+      CidrBlock: !Ref VpcCidr
+      PortRange:
+        From: 443
+        To: 443
+
+  PrivateNaclInEphemeral:
+    Type: AWS::EC2::NetworkAclEntry
+    Properties:
+      NetworkAclId: !Ref PrivateNetworkAcl
+      RuleNumber: 130
+      Protocol: 6
+      RuleAction: allow
+      Egress: false
+      CidrBlock: 0.0.0.0/0
+      PortRange:
+        From: 1024
+        To: 65535
+
+  PrivateNaclOutHttps:
+    Type: AWS::EC2::NetworkAclEntry
+    Properties:
+      NetworkAclId: !Ref PrivateNetworkAcl
+      RuleNumber: 100
+      Protocol: 6
+      RuleAction: allow
+      Egress: true
+      CidrBlock: 0.0.0.0/0
+      PortRange:
+        From: 443
+        To: 443
+
+  PrivateNaclOutEphemeralToPublicA:
+    Type: AWS::EC2::NetworkAclEntry
+    Properties:
+      NetworkAclId: !Ref PrivateNetworkAcl
+      RuleNumber: 110
+      Protocol: 6
+      RuleAction: allow
+      Egress: true
+      CidrBlock: !Ref PublicSubnetACidr
+      PortRange:
+        From: 1024
+        To: 65535
+
+  PrivateNaclOutEphemeralToPublicB:
+    Type: AWS::EC2::NetworkAclEntry
+    Properties:
+      NetworkAclId: !Ref PrivateNetworkAcl
+      RuleNumber: 120
+      Protocol: 6
+      RuleAction: allow
+      Egress: true
+      CidrBlock: !Ref PublicSubnetBCidr
+      PortRange:
+        From: 1024
+        To: 65535
+
+  PrivateNaclOutEphemeralToVpc:
+    Type: AWS::EC2::NetworkAclEntry
+    Properties:
+      NetworkAclId: !Ref PrivateNetworkAcl
+      RuleNumber: 130
+      Protocol: 6
+      RuleAction: allow
+      Egress: true
+      CidrBlock: !Ref VpcCidr
+      PortRange:
+        From: 1024
+        To: 65535
+
+  PrivateSubnetANaclAssociation:
+    Type: AWS::EC2::SubnetNetworkAclAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnetA
+      NetworkAclId: !Ref PrivateNetworkAcl
+
+  PrivateSubnetBNaclAssociation:
+    Type: AWS::EC2::SubnetNetworkAclAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnetB
+      NetworkAclId: !Ref PrivateNetworkAcl
+
+Outputs:
+  VpcId:
+    Description: ID de la VPC segmentada.
+    Value: !Ref PortfolioVPC
+    Export:
+      Name: !Sub "${AWS::StackName}-VpcId"
+
+  VpcCidr:
+    Description: Bloque CIDR principal.
+    Value: !Ref VpcCidr
+    Export:
+      Name: !Sub "${AWS::StackName}-VpcCidr"
+
+  PublicSubnetAId:
+    Description: Subred publica en la primera AZ.
+    Value: !Ref PublicSubnetA
+    Export:
+      Name: !Sub "${AWS::StackName}-PublicSubnetAId"
+
+  PublicSubnetBId:
+    Description: Subred publica en la segunda AZ.
+    Value: !Ref PublicSubnetB
+    Export:
+      Name: !Sub "${AWS::StackName}-PublicSubnetBId"
+
+  PrivateSubnetAId:
+    Description: Subred privada en la primera AZ.
+    Value: !Ref PrivateSubnetA
+    Export:
+      Name: !Sub "${AWS::StackName}-PrivateSubnetAId"
+
+  PrivateSubnetBId:
+    Description: Subred privada en la segunda AZ.
+    Value: !Ref PrivateSubnetB
+    Export:
+      Name: !Sub "${AWS::StackName}-PrivateSubnetBId"
+
+  WebPublicSecurityGroupId:
+    Description: Security Group de la capa publica.
+    Value: !Ref WebPublicSecurityGroup
+    Export:
+      Name: !Sub "${AWS::StackName}-WebPublicSecurityGroupId"
+
+  AppPrivateSecurityGroupId:
+    Description: Security Group de la capa privada.
+    Value: !Ref AppPrivateSecurityGroup
+    Export:
+      Name: !Sub "${AWS::StackName}-AppPrivateSecurityGroupId"
+
+  S3GatewayEndpointId:
+    Description: ID del VPC Gateway Endpoint hacia S3.
+    Value: !Ref S3GatewayEndpoint
+    Export:
+      Name: !Sub "${AWS::StackName}-S3GatewayEndpointId"
